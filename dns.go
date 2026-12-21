@@ -53,6 +53,12 @@ func (s *DNSServer) ServeDNS(w dns.ResponseWriter, req *dns.Msg) {
 		s.answerFake(w, req)
 		return
 	}
+	if len(s.upstreams) == 0 {
+		m := new(dns.Msg)
+		m.SetRcode(req, dns.RcodeRefused)
+		w.WriteMsg(m)
+		return
+	}
 	s.forward(w, req)
 }
 

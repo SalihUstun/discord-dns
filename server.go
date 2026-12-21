@@ -27,6 +27,7 @@ type Config struct {
 type Server struct {
 	dnsServers []*dns.Server
 	listeners  []net.Listener
+	aliases    []string
 }
 
 func StartServer(cfg Config) (*Server, error) {
@@ -51,7 +52,7 @@ func StartServer(cfg Config) (*Server, error) {
 		targetPort: cfg.TargetPort,
 	}
 	for _, addr := range cfg.ProxyAddrs {
-		ln, err := listenTCP(addr)
+		ln, err := s.listenTCP(addr)
 		if err != nil {
 			s.Close()
 			return nil, fmt.Errorf("proxy %s dinlenemedi: %w", addr, err)
@@ -109,9 +110,13 @@ func (s *Server) Close() {
 	for _, ln := range s.listeners {
 		ln.Close()
 	}
+	for _, ip := range s.aliases {
+		removeLoopbackAlias(ip)
+	}
+	s.aliases = nil
 }
 
-func listenTCP(addr string) (net.Listener, error) {
+func (s *Server) listenTCP(addr string) (net.Listener, error) {
 	ln, err := net.Listen("tcp4", addr)
 	if err == nil {
 		return ln, nil
@@ -120,10 +125,21 @@ func listenTCP(addr string) (net.Listener, error) {
 	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || host == "127.0.0.1" {
 		return nil, err
 	}
+	// A busy port on an existing address does not give us ownership of it.
+	addrs, listErr := net.InterfaceAddrs()
+	if listErr != nil {
+		return nil, err
+	}
+	for _, addr := range addrs {
+		if network, ok := addr.(*net.IPNet); ok && network.IP.Equal(net.ParseIP(host)) {
+			return nil, err
+		}
+	}
 	if aerr := ensureLoopbackAlias(host); aerr != nil {
 		log.Printf("loopback alias %s eklenemedi: %v", host, aerr)
 		return nil, err
 	}
+	s.aliases = append(s.aliases, host)
 	time.Sleep(200 * time.Millisecond)
 	return net.Listen("tcp4", addr)
 }

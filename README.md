@@ -30,7 +30,7 @@ Kurulumdan sonra Discord'u tamamen kapatıp yeniden aç. Program bilgisayar her 
 
 ## Kullanım
 
-Mac'te uygulamayı kurduktan sonra tekrar açarsan **Kaldır / Yeniden Kur** seçenekleri çıkar. Kaldırınca DNS ayarların kurulum öncesi haline döner.
+Mac'te uygulamayı kurduktan sonra tekrar açarsan **Kaldır / Yeniden Kur** seçenekleri çıkar. Kaldırınca uygulamanın kendi Discord kuralları silinir.
 
 Terminalden de kullanılabilir:
 
@@ -43,7 +43,10 @@ discord-dns -v           ayrıntılı log ile kur
 
 ## Nasıl çalışır
 
-- Bilgisayarda yerel bir DNS sunucusu çalıştırır. Discord adreslerini yerel bir proxy'ye yönlendirir, diğer adresleri olduğu gibi `1.1.1.1` / `8.8.8.8`'e sorar.
+- macOS’ta `/etc/resolver/` dosyaları, Windows’ta NRPT kuralları ile yalnızca [yerleşik Discord alan adları](domains.go) ve alt alanları yerel DNS sunucusuna yönlendirilir. Ağ adaptörlerinin DNS adresleri değiştirilmez. Servis diğer sorguları reddeder.
+- Özel DNS kullanan uygulamalar sistem kurallarını atlayabilir. Kurulum, sistem üzerinden Discord ana alan adını ve bir alt alanı kontrol eder.
+- Eski sürüm dururken kendi DNS yedeğini geri yükler. Eski yerel DNS ayarı kalırsa kurulumu yeniden denemeden önce ağ ayarlarını ve `dns-state.json` yedeğini kontrol et. Yedek, günlük ve kullanıcı dosyaları kaldırma sırasında korunur.
+- Ek alan adı dosyası ve genel DNS iletimi yalnızca elle çalıştırılan `run -no-system-dns` modunda kullanılır.
 - Proxy, Discord bağlantısının ilk paketini parçalara bölerek gönderir; böylece engelleme sistemi (DPI) hangi siteye gidildiğini göremez.
 - Discord'un gerçek adresleri şifreli DNS (DoH) ile bulunur.
 - Ses ve görüntü doğrudan gider, proxy'den geçmez.

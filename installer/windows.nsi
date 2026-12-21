@@ -25,7 +25,7 @@ ShowUninstDetails show
 !define MUI_WELCOMEPAGE_TEXT "Bu sihirbaz ${APP} ${VERSION} sürümünü kuracak.$\r$\n$\r$\n${APP} sadece Discord trafiğini engelden geçirir; diğer internet trafiğine dokunmaz. Arka planda çalışır ve bilgisayar her açıldığında kendiliğinden başlar.$\r$\n$\r$\nDaha önce kurduysan bu sihirbaz programı günceller."
 !define MUI_FINISHPAGE_TITLE "Kurulum tamamlandı"
 !define MUI_FINISHPAGE_TEXT "${APP} arka planda çalışıyor.$\r$\n$\r$\nDiscord açıksa tamamen kapatıp yeniden aç.$\r$\n$\r$\nKaldırmak için: Ayarlar → Uygulamalar → ${APP}."
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "${APP} kaldırılacak ve DNS ayarların kurulum öncesi haline döndürülecek."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "${APP} kaldırılacak ve Discord yönlendirmeleri silinecek."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${LICENSE}"
@@ -68,7 +68,7 @@ Section "Kur"
     MessageBox MB_ICONSTOP "Kurulum tamamlanamadı (hata kodu: $0).$\r$\n$\r$\nAyrıntılar: ${LOGFILE}"
     Abort
   ${EndIf}
-  DetailPrint "Servis çalışıyor, sistem DNS'i ayarlandı."
+  DetailPrint "Servis çalışıyor, Discord yönlendirmesi doğrulandı."
 
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -95,7 +95,9 @@ Section "Uninstall"
   nsExec::Exec '"$INSTDIR\discord-dns.exe" uninstall'
   Pop $0
   ${If} $0 != 0
-    DetailPrint "Uyarı: kaldırma komutu hata verdi (kod: $0)."
+    MessageBox MB_ICONSTOP "Kaldırma tamamlanamadı (kod: $0)."
+    SetErrorLevel 1
+    Abort
   ${EndIf}
   Delete "$INSTDIR\uninstall.exe"
   Delete "$INSTDIR\discord-dns.exe"

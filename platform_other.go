@@ -19,7 +19,7 @@ func ensureLoopbackAlias(ip string) error { return errUnsupported }
 func removeLoopbackAlias(ip string)       {}
 func removeLegacy()                       {}
 func removeInstalledExe() error           { return errUnsupported }
-func flushDNSCache()                      {}
 func applySystemDNS() error               { return errUnsupported }
 func restoreSystemDNS() error             { return errUnsupported }
-func describeSystemDNS() []string         { return nil }
+func verifyRules() error                  { return errUnsupported }
+func checkLegacyDNS() error               { return errUnsupported }

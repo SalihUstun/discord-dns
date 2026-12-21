@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,13 +20,16 @@ import (
 const serviceName = "discord-dns"
 
 type program struct {
-	opts *runOptions
-	srv  *Server
-	stop chan struct{}
-	done chan struct{}
+	opts    *runOptions
+	srv     *Server
+	managed bool
 }
 
 func (p *program) Start(s service.Service) error {
+	if !p.opts.noSystemDNS {
+		p.opts.cfg.DomainsFile = ""
+		p.opts.cfg.Upstreams = nil
+	}
 	srv, err := StartServer(p.opts.cfg)
 	if err != nil {
 		log.Printf("başlatılamadı: %v", err)
@@ -33,48 +37,71 @@ func (p *program) Start(s service.Service) error {
 	}
 	p.srv = srv
 	if !p.opts.noSystemDNS {
-		p.stop = make(chan struct{})
-		p.done = make(chan struct{})
-		go p.manageSystemDNS()
+		if err := waitFor(4*time.Second, func() error { return checkDNS("127.0.0.1:53", p.opts.cfg.FakeIP) }); err != nil {
+			srv.Close()
+			return err
+		}
+		if err := applySystemDNS(); err != nil {
+			log.Printf("Discord DNS kuralları uygulanamadı: %v", err)
+			srv.Close()
+			return err
+		}
+		p.managed = true
 	}
 	return nil
 }
 
-func (p *program) manageSystemDNS() {
-	defer close(p.done)
-	apply := func() {
-		if err := applySystemDNS(); err != nil {
-			log.Printf("sistem DNS'i ayarlanamadı: %v", err)
-		}
-	}
-	apply()
-	t := time.NewTicker(2 * time.Minute)
-	defer t.Stop()
-	for {
-		select {
-		case <-p.stop:
-			return
-		case <-t.C:
-			apply()
-		}
-	}
-}
-
 func (p *program) Stop(s service.Service) error {
-	if p.stop != nil {
-		close(p.stop)
-		<-p.done
-		if err := restoreSystemDNS(); err != nil {
-			log.Printf("sistem DNS'i geri yüklenemedi: %v", err)
-		} else {
-			log.Printf("sistem DNS'i eski haline getirildi")
-		}
+	var err error
+	if p.managed {
+		err = restoreSystemDNS()
 	}
 	if p.srv != nil {
 		p.srv.Close()
 	}
-	log.Printf("durduruldu")
+	return err
+}
+
+func checkRouting() error {
+	if err := verifyRules(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	for _, host := range []string{"discord.com", fmt.Sprintf("check-%d.discord.com", time.Now().UnixNano())} {
+		ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+		if err != nil {
+			return err
+		}
+		if len(ips) != 1 || !ips[0].Equal(net.ParseIP(defaultFakeIP)) {
+			return fmt.Errorf("%s sistem DNS yanıtı beklenenden farklı: %v", host, ips)
+		}
+	}
 	return nil
+}
+
+// The previous version restores its own adapter backup on Stop.
+// Never rewrite adapter settings from this version.
+func retireService(s service.Service) error {
+	status, err := s.Status()
+	if errors.Is(err, service.ErrNotInstalled) {
+		return errors.Join(restoreSystemDNS(), checkLegacyDNS())
+	}
+	if err != nil {
+		return err
+	}
+	if status != service.StatusStopped {
+		if err = s.Stop(); err != nil {
+			return err
+		}
+	}
+	if err = restoreSystemDNS(); err != nil {
+		return err
+	}
+	if err = waitFor(6*time.Second, checkLegacyDNS); err != nil {
+		return err
+	}
+	return s.Uninstall()
 }
 
 func serviceConfig(runArgs []string) *service.Config {
@@ -137,10 +164,8 @@ func installCmd(args []string) error {
 	}
 
 	removeLegacy()
-	if _, err := s.Status(); !errors.Is(err, service.ErrNotInstalled) {
-		fmt.Println("    önceki kurulum durduruluyor")
-		s.Stop()
-		s.Uninstall()
+	if err := retireService(s); err != nil {
+		return err
 	}
 
 	fmt.Println("    dosyalar kopyalanıyor:", installedExePath())
@@ -160,24 +185,19 @@ func installCmd(args []string) error {
 	}
 	fmt.Println("    servis başlatılıyor")
 	if err := s.Start(); err != nil {
-		return fmt.Errorf("servis başlatılamadı: %w", err)
+		return errors.Join(fmt.Errorf("servis başlatılamadı: %w", err), retireService(s))
 	}
-
-	fakeIP := net.ParseIP(defaultFakeIP)
-	if err := waitFor(15*time.Second, func() error { return checkDNS("127.0.0.1:53", fakeIP) }); err != nil {
+	err = waitFor(25*time.Second, func() error {
+		if err := checkDNS("127.0.0.1:53", net.ParseIP(defaultFakeIP)); err != nil {
+			return err
+		}
+		return checkRouting()
+	})
+	if err != nil {
 		printLogTail(15)
-		return fmt.Errorf("servis cevap vermiyor (%v); log: %s", err, logFilePath())
+		return errors.Join(fmt.Errorf("Discord DNS doğrulanamadı: %w", err), retireService(s))
 	}
-
-	time.Sleep(2 * time.Second)
-
-	fmt.Println()
-	fmt.Println("Kurulum tamam. discord-dns arka planda çalışıyor ve açılışta otomatik başlayacak.")
-	fmt.Println("Sistem DNS'i:")
-	for _, line := range describeSystemDNS() {
-		fmt.Println("    " + line)
-	}
-	fmt.Println()
+	fmt.Println("Kurulum tamam. Discord DNS yönlendirmesi doğrulandı.")
 	fmt.Println("Discord açıksa tamamen kapatıp yeniden aç.")
 	fmt.Printf("Durum:     %s status\n", installedExePath())
 	fmt.Printf("Kaldırmak: %s uninstall\n", installedExePath())
@@ -200,30 +220,14 @@ func uninstallCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.Status(); !errors.Is(err, service.ErrNotInstalled) {
-		fmt.Println("    servis durduruluyor")
-		s.Stop()
-	}
-
-	fmt.Println("    DNS ayarları geri yükleniyor")
-	if err := restoreSystemDNS(); err != nil {
-		fmt.Println("    uyarı:", err)
-	}
-	if err := s.Uninstall(); err != nil && !errors.Is(err, service.ErrNotInstalled) {
-		fmt.Println("    uyarı:", err)
+	if err := retireService(s); err != nil {
+		return err
 	}
 	removeLegacy()
-	removeLoopbackAlias(defaultFakeIP)
-	flushDNSCache()
-	os.RemoveAll(stateDir())
-	os.Remove(logFilePath())
-	os.Remove(logFilePath() + ".old")
 	if err := removeInstalledExe(); err != nil {
-		fmt.Println("    uyarı:", err)
+		return err
 	}
-
-	fmt.Println()
-	fmt.Println("Kaldırıldı. DNS ayarların kurulum öncesi haline döndü.")
+	fmt.Println("Discord DNS kaldırıldı. Kullanıcı dosyaları ve eski yedekler korundu.")
 	pauseIfNeeded(args)
 	return nil
 }
@@ -252,9 +256,10 @@ func statusCmd(args []string) error {
 	} else {
 		fmt.Println("  Servis:  çalışıyor")
 	}
-	fmt.Println("  Sistem DNS'i:")
-	for _, line := range describeSystemDNS() {
-		fmt.Println("    " + line)
+	if err := checkRouting(); err != nil {
+		fmt.Println("  Discord yönlendirme:", err)
+	} else {
+		fmt.Println("  Discord yönlendirme etkin")
 	}
 	fmt.Println("  Log:", logFilePath())
 	printLogTail(15)
@@ -262,9 +267,8 @@ func statusCmd(args []string) error {
 	return nil
 }
 
-const domainsFileTemplate = `# Ek domain listesi: buradaki domainler de (alt alan adlarıyla birlikte) bypass'tan geçer.
-# Discord'un ana domainleri zaten programın içinde tanımlı; buraya sadece ekstra eklemen gerekenleri yaz.
-# Her satıra bir domain. Değişiklikten sonra programı tekrar çalıştır (servis yeniden başlar).
+const domainsFileTemplate = `# Sistem kuralları yalnızca yerleşik Discord listesine uygulanır.
+# Ek alanlar sadece -no-system-dns ile elle başlatıldığında kullanılır.
 `
 
 func domainsFilePath() string { return filepath.Join(stateDir(), "domains.txt") }

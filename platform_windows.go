@@ -1,14 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -92,24 +90,6 @@ func removeInstalledExe() error {
 	return err
 }
 
-func flushDNSCache() {
-	cmd := exec.Command("ipconfig", "/flushdns")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Run()
-}
-
-var sysDNSMu sync.Mutex
-
-type winIface struct {
-	Index int    `json:"Index"`
-	Name  string `json:"Name"`
-	Guid  string `json:"Guid"`
-	V4    string `json:"V4"`
-	V6    string `json:"V6"`
-}
-
-type dnsState map[string]winIface
-
 func powershell(script string) (string, error) {
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
 		"[Console]::OutputEncoding=[Text.Encoding]::UTF8; "+script)
@@ -121,135 +101,66 @@ func powershell(script string) (string, error) {
 	return string(out), nil
 }
 
-const listIfacesPS = `$ErrorActionPreference='SilentlyContinue'
-$r=@()
+// Only built-in names enter the PowerShell script. Never import domains.txt as policy.
+func nrptScript(action string) string {
+	var names []string
+	for _, d := range defaultDomains {
+		names = append(names, "'"+d+"'", "'."+d+"'")
+	}
+	return `$ErrorActionPreference='Stop'
+$names=@(` + strings.Join(names, ",") + `)
+$tag='discord-dns:managed:8d4270cc-v1'
+$action='` + action + `'
+$rules=@(Get-DnsClientNrptRule)
+$owned=@($rules | Where-Object {
+ $_.Comment -eq $tag -and $_.DisplayName -eq 'Discord DNS' -and
+ ($_.NameServers -join ',') -eq '127.0.0.1' -and
+ !(Compare-Object $names @($_.Namespace))
+})
+if ($action -eq 'remove') {
+ foreach($r in $owned){
+  Remove-DnsClientNrptRule -Name $r.Name -Force
+  if (Get-DnsClientNrptRule | Where-Object { $_.Name -eq $r.Name }) {throw 'NRPT cleanup failed'}
+ }
+ exit 0
+}
+foreach($r in $rules) {
+ if ($owned -contains $r) {continue}
+ foreach($n in $r.Namespace){
+  $zone=$n.Trim('.')
+  foreach($d in $names){
+   $domain=$d.Trim('.')
+   if ($zone -eq $domain -or $zone.EndsWith(".$domain") -or
+       ($n.StartsWith('.') -and ($zone -eq '' -or $domain.EndsWith(".$zone")))){
+    throw "NRPT conflict: $n"
+   }
+  }
+ }
+}
+if (!$owned.Count) {
+ if ($action -ne 'apply'){throw 'Discord DNS NRPT missing'}
+ Add-DnsClientNrptRule -Namespace $names -NameServers '127.0.0.1' -DisplayName 'Discord DNS' -Comment $tag
+}
+`
+}
+func applySystemDNS() error   { _, err := powershell(nrptScript("apply")); return err }
+func restoreSystemDNS() error { _, err := powershell(nrptScript("remove")); return err }
+func verifyRules() error      { _, err := powershell(nrptScript("verify")); return err }
+
+func checkLegacyDNS() error {
+	if _, err := os.Stat(dnsStatePath()); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err := powershell(`$ErrorActionPreference='Stop'
+$old=Get-Content -Raw -LiteralPath (Join-Path $env:ProgramData 'discord-dns\dns-state.json') | ConvertFrom-Json
 foreach($a in Get-NetAdapter){
-  $g=$a.InterfaceGuid
-  $v4=(Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$g").NameServer
-  $v6=(Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$g").NameServer
-  $r+=[pscustomobject]@{Index=[int]$a.ifIndex;Name=[string]$a.Name;Guid=[string]$g;V4=[string]$v4;V6=[string]$v6}
-}
-ConvertTo-Json -InputObject $r -Compress`
-
-func listIfaces() ([]winIface, error) {
-	out, err := powershell(listIfacesPS)
-	if err != nil {
-		return nil, err
-	}
-	out = strings.TrimSpace(out)
-	if i := strings.IndexByte(out, '['); i > 0 {
-		out = out[i:]
-	}
-	var ifs []winIface
-	if err := json.Unmarshal([]byte(out), &ifs); err != nil {
-		return nil, fmt.Errorf("adaptör listesi okunamadı: %v (%q)", err, out)
-	}
-	return ifs, nil
-}
-
-func splitServers(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
-}
-
-func isOurs(i winIface) bool {
-	v4 := splitServers(i.V4)
-	return len(v4) == 1 && v4[0] == "127.0.0.1"
-}
-
-func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-
-func loadDNSState() dnsState {
-	st := dnsState{}
-	if data, err := os.ReadFile(dnsStatePath()); err == nil {
-		json.Unmarshal(data, &st)
-	}
-	return st
-}
-
-func saveDNSState(st dnsState) error {
-	if err := os.MkdirAll(stateDir(), 0o755); err != nil {
-		return err
-	}
-	data, _ := json.MarshalIndent(st, "", "  ")
-	return os.WriteFile(dnsStatePath(), data, 0o644)
-}
-
-func applySystemDNS() error {
-	sysDNSMu.Lock()
-	defer sysDNSMu.Unlock()
-
-	ifs, err := listIfaces()
-	if err != nil {
-		return err
-	}
-	st := loadDNSState()
-	var script strings.Builder
-	for _, i := range ifs {
-		if isOurs(i) {
-			continue
-		}
-		st[i.Guid] = i
-
-		fmt.Fprintf(&script,
-			"try { Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses ('127.0.0.1','::1') -ErrorAction Stop } catch { Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses ('127.0.0.1') }\n",
-			i.Index, i.Index)
-	}
-	if script.Len() == 0 {
-		return nil
-	}
-	if err := saveDNSState(st); err != nil {
-		return err
-	}
-	_, err = powershell(script.String())
-	flushDNSCache()
+ if ($old.PSObject.Properties.Name -contains $a.InterfaceGuid){
+ foreach($dns in Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex){
+ if ($dns.ServerAddresses -contains '127.0.0.1' -or $dns.ServerAddresses -contains '::1'){throw "Legacy DNS: $($a.Name)"}
+ }
+ }
+}`)
 	return err
-}
-
-func restoreSystemDNS() error {
-	sysDNSMu.Lock()
-	defer sysDNSMu.Unlock()
-
-	ifs, err := listIfaces()
-	if err != nil {
-		return err
-	}
-	st := loadDNSState()
-	var script strings.Builder
-	for _, i := range ifs {
-		if !isOurs(i) {
-			continue
-		}
-		fmt.Fprintf(&script, "Set-DnsClientServerAddress -InterfaceIndex %d -ResetServerAddresses\n", i.Index)
-		prev := st[i.Guid]
-		servers := append(splitServers(prev.V4), splitServers(prev.V6)...)
-		if len(servers) > 0 {
-			q := make([]string, len(servers))
-			for k, s := range servers {
-				q[k] = psQuote(s)
-			}
-			fmt.Fprintf(&script, "Set-DnsClientServerAddress -InterfaceIndex %d -ServerAddresses (%s)\n", i.Index, strings.Join(q, ","))
-		}
-	}
-	if script.Len() == 0 {
-		return nil
-	}
-	_, err = powershell(script.String())
-	flushDNSCache()
-	return err
-}
-
-func describeSystemDNS() []string {
-	ifs, err := listIfaces()
-	if err != nil {
-		return []string{"okunamadı: " + err.Error()}
-	}
-	var out []string
-	for _, i := range ifs {
-		s := "otomatik"
-		if v := strings.Join(append(splitServers(i.V4), splitServers(i.V6)...), " "); v != "" {
-			s = v
-		}
-		out = append(out, fmt.Sprintf("%s: %s", i.Name, s))
-	}
-	return out
 }

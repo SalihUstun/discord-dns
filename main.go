@@ -15,7 +15,7 @@ Kullanım:
   discord-dns              Kur ve arka planda başlat (kuruluysa menü gösterir)
   discord-dns install      Kur / güncelle
   discord-dns status       Durumu göster
-  discord-dns uninstall    Kaldır ve DNS ayarlarını eski haline getir
+  discord-dns uninstall    Kaldır ve Discord yönlendirmelerini sil
   discord-dns run          Ön planda çalıştır (servis bu komutla başlar; hata ayıklama için)
   discord-dns version      Sürümü göster
   discord-dns license      Lisans bilgilerini göster
@@ -76,9 +76,9 @@ func parseRunFlags(args []string) (*runOptions, error) {
 		fakeIPStr   = fs.String("fake-ip", defaultFakeIP, "Discord domainleri için döndürülecek yerel IP")
 		proxyListen = fs.String("proxy-listen", "", "tek bir proxy dinleme adresi (test için; boşsa <fake-ip>:<proxy-ports>)")
 		proxyPorts  = fs.String("proxy-ports", "443,2053,2083,2087,2096,8443", "sahte IP'de dinlenecek HTTPS portları")
-		upstreams   = fs.String("upstream", "1.1.1.1:53,1.0.0.1:53,8.8.8.8:53,8.8.4.4:53", "Discord dışı sorgular için DNS sunucuları")
+		upstreams   = fs.String("upstream", "1.1.1.1:53,1.0.0.1:53,8.8.8.8:53,8.8.4.4:53", "Discord dışı sorgular için DNS sunucuları (yalnızca -no-system-dns)")
 		dohList     = fs.String("doh", "https://1.1.1.1/dns-query,https://8.8.8.8/dns-query", "Discord IP'leri için DoH uç noktaları")
-		domainsFile = fs.String("domains", domainsFilePath(), "ek domain listesi dosyası (her satıra bir domain)")
+		domainsFile = fs.String("domains", domainsFilePath(), "ek domain listesi (yalnızca -no-system-dns)")
 		noTLSSplit  = fs.Bool("no-tls-split", false, "TLS kaydı bölmeyi kapat, sadece TCP seviyesinde böl")
 		fragDelay   = fs.Duration("frag-delay", 0, "parçalar arasında bekleme (ör. 5ms)")
 		verbose     = fs.Bool("v", false, "ayrıntılı log")

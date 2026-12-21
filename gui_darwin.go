@@ -52,7 +52,7 @@ func dialog(msg string, buttons []string, def string, icon string) string {
 
 func guiRunAdmin(exe, cmd, okMsg string) error {
 	script := fmt.Sprintf("do shell script (quoted form of %s) & \" %s 2>&1\" with prompt %s with administrator privileges\n",
-		appleString(exe), cmd, appleString("Discord DNS sistem DNS ayarlarını değiştirmek için izin istiyor."))
+		appleString(exe), cmd, appleString("Discord DNS Discord alan adı kurallarını yönetmek için izin istiyor."))
 	out, err := osascript(script)
 	if err != nil {
 		if strings.Contains(out, "-128") {
@@ -80,10 +80,10 @@ func guiLaunch() error {
 		switch dialog("Discord DNS "+version+" çalışıyor.\n\nDiscord trafiği arka planda engelden geçiriliyor, diğer trafiğe dokunulmuyor.",
 			[]string{"Kaldır", "Yeniden Kur", "Tamam"}, "Tamam", "note") {
 		case "Kaldır":
-			if dialog("Discord DNS kaldırılsın mı?\n\nDNS ayarların kurulum öncesi haline döner.", []string{"Vazgeç", "Kaldır"}, "Vazgeç", "caution") != "Kaldır" {
+			if dialog("Discord DNS kaldırılsın mı?\n\nDiscord yönlendirmeleri silinir.", []string{"Vazgeç", "Kaldır"}, "Vazgeç", "caution") != "Kaldır" {
 				return nil
 			}
-			return guiRunAdmin(exe, "uninstall", "Discord DNS kaldırıldı. DNS ayarların eski haline döndü.")
+			return guiRunAdmin(exe, "uninstall", "Discord DNS kaldırıldı. Discord yönlendirmeleri silindi.")
 		case "Yeniden Kur":
 			return guiRunAdmin(exe, "install", installMsg)
 		}
